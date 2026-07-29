@@ -4,8 +4,40 @@ A collection of tools for analyzing dynamical systems behavior with a focus on c
 
 ## Run
 
-At this point the tools are included as Jypiter notebook sections.
+Import the reusable API from [autodynsys_tools.py](autodynsys_tools.py) while working in the repository directory.
+
+```python
+import sympy as sp
+from autodynsys_tools import gradient_dynamics, potential_from_gradient
+
+x, y = state = sp.symbols("x y", real=True)
+energy = x**2 + x*y + y**2
+flow = gradient_dynamics(energy, state)
+potential = potential_from_gradient(-flow, state)
+assert potential.verified is True
+assert sp.simplify(potential.potential - energy) == 0
+```
+
+The notebooks contain the original exploratory examples.
 
 ## Install
 
-Simply run the included notebooks.
+Use Python 3.10 or newer. The module only requires SymPy:
+
+```bash
+python -m pip install sympy
+```
+
+For notebook use, also install Jupyter and IPython:
+
+```bash
+python -m pip install jupyter ipython
+```
+
+## Functionality
+
+### Gradient flows and scalar potentials
+
+`gradient_dynamics` computes descent or ascent dynamics from a scalar energy. Derivatives of nonsmooth expressions are taken branch by branch.
+
+`verify_conservative` checks mixed-partial symmetry. `potential_from_gradient` reconstructs a scalar potential and returns its gradient and verification residuals; pass the negative of a descent field to recover its energy. Provably non-conservative fields raise `NonConservativeFieldError`. Proof flags use `None` when SymPy cannot decide.
