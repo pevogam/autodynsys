@@ -61,3 +61,7 @@ python -m pip install jupyter ipython
 `quadratic_energy` constructs a quadratic form, using the symmetric part of its coefficient matrix by default. `lyapunov_derivative` computes the orbital derivative of a candidate along a vector field.
 
 `assess_lyapunov_candidate` returns relative energy, the gradient at the equilibrium, the orbital derivative, symbolic conditions, and proof flags. Undecidable flags remain `None`.
+
+## Open topics
+
+Open topics like parameter-dependent equilibria, symbolic state dimensions, nonsmooth boundaries, and stability beyond the Jacobian test are available for experimentation in a [separate experimental notebook](autodynsys_experiments.ipynb). Feel free to contribute to these via pull requests!
