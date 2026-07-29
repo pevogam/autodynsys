@@ -48,6 +48,30 @@ class PotentialResult:
     verified: ProofStatus
 
 
+@dataclass(frozen=True)
+class EquilibriumResult:
+    """Symbolic solution set of ``field == 0``."""
+    equations: tuple[sp.Expr, ...]
+    variables: tuple[sp.Symbol, ...]
+    solutions: sp.Set
+    status: Literal["solved", "conditional"]
+
+
+@dataclass(frozen=True)
+class StabilityResult:
+    """Local symbolic stability classification."""
+    classification: Literal[
+        "asymptotically_stable",
+        "stable_candidate",
+        "unstable",
+        "saddle",
+        "inconclusive",
+    ]
+    matrix: sp.ImmutableMatrix
+    eigenvalues: Mapping[sp.Expr, int]
+    reason: str
+
+
 def _state_tuple(state: Sequence[sp.Symbol]) -> tuple[sp.Symbol, ...]:
     variables = tuple(state)
     if not variables:
@@ -90,6 +114,22 @@ def _all_status(statuses: Sequence[ProofStatus]) -> ProofStatus:
     if all(status is True for status in statuses):
         return True
     return None
+
+
+def _point_substitutions(
+    state: Sequence[sp.Symbol],
+    point: Sequence[sp.Expr] | Mapping[sp.Symbol, sp.Expr],
+) -> dict[sp.Symbol, sp.Expr]:
+    variables = _state_tuple(state)
+    if isinstance(point, Mapping):
+        missing = set(variables).difference(point)
+        if missing:
+            raise AutodynsysError(f"Point is missing state variables: {missing}")
+        return {variable: sp.sympify(point[variable]) for variable in variables}
+    values = tuple(point)
+    if len(values) != len(variables):
+        raise AutodynsysError("Point dimension does not match the state.")
+    return dict(zip(variables, map(sp.sympify, values)))
 
 
 def gradient_dynamics(
@@ -179,3 +219,138 @@ def potential_from_gradient(
     if verify and verified is False:
         raise NonConservativeFieldError(conservative.residual)
     return PotentialResult(potential, gradient, residual, verified)
+
+
+def _contains_conditionset(value: sp.Basic) -> bool:
+    return isinstance(value, sp.ConditionSet) or bool(value.has(sp.ConditionSet))
+
+
+def equilibria(
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    domain: sp.Set = sp.S.Reals,
+) -> EquilibriumResult:
+    """Solve ``field == 0`` while retaining SymPy's set-valued output."""
+    variables = _state_tuple(state)
+    vector = _column(field, len(variables))
+    equations = tuple(map(sp.simplify, vector))
+    solutions = sp.nonlinsolve(equations, variables)
+
+    if domain != sp.S.Complexes:
+        product_domain = sp.ProductSet(*([domain] * len(variables)))
+        solutions = sp.Intersection(solutions, product_domain)
+
+    status = "conditional" if _contains_conditionset(solutions) else "solved"
+    return EquilibriumResult(equations, variables, solutions, status)
+
+
+def critical_points(
+    energy: sp.Expr,
+    state: Sequence[sp.Symbol],
+    *,
+    domain: sp.Set = sp.S.Reals,
+) -> EquilibriumResult:
+    """Return critical points of an energy as a symbolic set."""
+    return equilibria(
+        gradient_dynamics(energy, state, descent=False),
+        state,
+        domain=domain,
+    )
+
+
+def linearize(
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    point: Sequence[sp.Expr] | Mapping[sp.Symbol, sp.Expr],
+) -> sp.ImmutableMatrix:
+    """Return the Jacobian of a vector field at a point."""
+    variables = _state_tuple(state)
+    vector = _column(field, len(variables))
+    substitutions = _point_substitutions(variables, point)
+    return sp.ImmutableMatrix(
+        vector.jacobian(variables).subs(substitutions).applyfunc(sp.simplify)
+    )
+
+
+def classify_equilibrium(
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    point: Sequence[sp.Expr] | Mapping[sp.Symbol, sp.Expr],
+) -> StabilityResult:
+    """Classify a local equilibrium from its Jacobian eigenvalues."""
+    matrix = linearize(field, state, point)
+    eigenvalues = matrix.eigenvals()
+    real_parts = [sp.simplify(sp.re(value)) for value in eigenvalues]
+
+    if real_parts and all(value.is_negative is True for value in real_parts):
+        return StabilityResult(
+            "asymptotically_stable",
+            matrix,
+            eigenvalues,
+            "Every Jacobian eigenvalue has a negative real part.",
+        )
+    if any(value.is_positive is True for value in real_parts):
+        return StabilityResult(
+            "unstable",
+            matrix,
+            eigenvalues,
+            "A Jacobian eigenvalue has a positive real part.",
+        )
+    return StabilityResult(
+        "inconclusive",
+        matrix,
+        eigenvalues,
+        "Zero or symbolically undecidable real parts require further analysis.",
+    )
+
+
+def classify_critical_point(
+    energy: sp.Expr,
+    state: Sequence[sp.Symbol],
+    point: Sequence[sp.Expr] | Mapping[sp.Symbol, sp.Expr],
+) -> StabilityResult:
+    """Classify a critical point for descent dynamics using the Hessian."""
+    variables = _state_tuple(state)
+    substitutions = _point_substitutions(variables, point)
+    hessian = sp.ImmutableMatrix(
+        sp.hessian(energy, variables)
+        .subs(substitutions)
+        .applyfunc(sp.simplify)
+    )
+    eigenvalues = hessian.eigenvals()
+
+    if hessian.is_positive_definite is True:
+        return StabilityResult(
+            "asymptotically_stable",
+            hessian,
+            eigenvalues,
+            "The energy Hessian is positive definite.",
+        )
+    if hessian.is_indefinite is True:
+        return StabilityResult(
+            "saddle",
+            hessian,
+            eigenvalues,
+            "The energy Hessian is indefinite.",
+        )
+    if hessian.is_negative_definite is True:
+        return StabilityResult(
+            "unstable",
+            hessian,
+            eigenvalues,
+            "The energy Hessian is negative definite.",
+        )
+    if hessian.is_positive_semidefinite is True:
+        return StabilityResult(
+            "stable_candidate",
+            hessian,
+            eigenvalues,
+            "The Hessian is positive semidefinite; higher-order terms decide.",
+        )
+    return StabilityResult(
+        "inconclusive",
+        hessian,
+        eigenvalues,
+        "The Hessian test is symbolically undecidable or degenerate.",
+    )

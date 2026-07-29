@@ -41,3 +41,9 @@ python -m pip install jupyter ipython
 `gradient_dynamics` computes descent or ascent dynamics from a scalar energy. Derivatives of nonsmooth expressions are taken branch by branch.
 
 `verify_conservative` checks mixed-partial symmetry. `potential_from_gradient` reconstructs a scalar potential and returns its gradient and verification residuals; pass the negative of a descent field to recover its energy. Provably non-conservative fields raise `NonConservativeFieldError`. Proof flags use `None` when SymPy cannot decide.
+
+### Equilibria and local stability
+
+`equilibria` for a dynamical system and `critical_points` for an energy retain symbolic solution sets, using the real domain by default. Finding an equilibrium does not establish that it is an attractor.
+
+`linearize` evaluates the field Jacobian at a point. `classify_equilibrium` uses its eigenvalues, while `classify_critical_point` uses the energy Hessian for descent dynamics. Degenerate or undecidable cases retain an inconclusive classification.
