@@ -8,6 +8,7 @@ rather than an exception to be hidden or converted to a string.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import product
 from typing import Literal, Mapping, Sequence
 
 import sympy as sp
@@ -55,6 +56,23 @@ class EquilibriumResult:
     variables: tuple[sp.Symbol, ...]
     solutions: sp.Set
     status: Literal["solved", "conditional"]
+
+
+@dataclass(frozen=True)
+class ConditionalEquilibrium:
+    """An equilibrium that exists only when ``condition`` is satisfied."""
+    point: tuple[sp.Expr, ...]
+    condition: sp.Basic
+
+
+@dataclass(frozen=True)
+class RegionEquilibria:
+    """Equilibria of one mutually exclusive region of a piecewise field."""
+    condition: sp.Basic
+    field: sp.ImmutableMatrix
+    solutions: sp.Set
+    conditional_solutions: tuple[ConditionalEquilibrium, ...]
+    status: Literal["solved", "conditional", "unsolved", "infeasible"]
 
 
 @dataclass(frozen=True)
@@ -354,3 +372,113 @@ def classify_critical_point(
         eigenvalues,
         "The Hessian test is symbolically undecidable or degenerate.",
     )
+
+
+def _exclusive_pieces(expr: sp.Expr) -> tuple[tuple[sp.Expr, sp.Basic], ...]:
+    folded = sp.piecewise_fold(expr)
+    if not isinstance(folded, sp.Piecewise):
+        return ((folded, sp.true),)
+    exclusive = sp.piecewise_exclusive(folded, skip_nan=True, deep=True)
+    return tuple((pair.expr, pair.cond) for pair in exclusive.args)
+
+
+def _feasible(condition: sp.Basic) -> ProofStatus:
+    simplified = sp.simplify(condition)
+    if simplified is sp.false or simplified == False:  # noqa: E712
+        return False
+    if simplified is sp.true or simplified == True:  # noqa: E712
+        return True
+    try:
+        model = sp.satisfiable(simplified, use_lra_theory=True)
+    except (TypeError, ValueError, NotImplementedError):
+        model = sp.satisfiable(simplified)
+    return False if model is False else None
+
+
+def piecewise_equilibria(
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    parameters: Sequence[sp.Symbol] = (),
+    domain: sp.Set = sp.S.Reals,
+) -> tuple[RegionEquilibria, ...]:
+    """
+    Solve a Piecewise vector field region by region.
+
+    Regions are formed from the Cartesian product of mutually exclusive
+    branches actually present in each component. Parameter-dependent and
+    free-variable-dependent conditions are retained alongside solutions.
+    """
+    variables = _state_tuple(state)
+    parameter_tuple = tuple(parameters)
+    if set(variables).intersection(parameter_tuple):
+        raise AutodynsysError("State variables and parameters must be disjoint.")
+    vector = _column(field, len(variables))
+    pieces = [_exclusive_pieces(component) for component in vector]
+    results: list[RegionEquilibria] = []
+
+    for branch_combination in product(*pieces):
+        selected = sp.ImmutableMatrix(
+            [branch[0] for branch in branch_combination]
+        )
+        condition = sp.simplify_logic(
+            sp.And(*(branch[1] for branch in branch_combination))
+        )
+        feasibility = _feasible(condition)
+        if feasibility is False:
+            results.append(
+                RegionEquilibria(
+                    condition,
+                    selected,
+                    sp.EmptySet,
+                    (),
+                    "infeasible",
+                )
+            )
+            continue
+
+        solved = equilibria(selected, variables, domain=domain)
+        unconditional: list[tuple[sp.Expr, ...]] = []
+        conditional: list[ConditionalEquilibrium] = []
+
+        if isinstance(solved.solutions, sp.FiniteSet):
+            for point in solved.solutions:
+                point_tuple = (
+                    tuple(point)
+                    if isinstance(point, (tuple, sp.Tuple))
+                    else (point,)
+                )
+                substituted = sp.simplify(
+                    condition.subs(dict(zip(variables, point_tuple)))
+                )
+                if _feasible(substituted) is False:
+                    continue
+                if substituted is sp.true or substituted == True:  # noqa: E712
+                    unconditional.append(point_tuple)
+                else:
+                    conditional.append(
+                        ConditionalEquilibrium(point_tuple, substituted)
+                    )
+            solution_set: sp.Set = sp.FiniteSet(*unconditional)
+            status: Literal[
+                "solved", "conditional", "unsolved", "infeasible"
+            ] = "conditional" if conditional else "solved"
+        else:
+            solution_set = solved.solutions
+            status = (
+                "unsolved"
+                if solved.status == "conditional"
+                else "conditional"
+            )
+
+        results.append(
+            RegionEquilibria(
+                condition,
+                selected,
+                solution_set,
+                tuple(conditional),
+                status,
+            )
+        )
+
+    return tuple(results)

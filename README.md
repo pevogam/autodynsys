@@ -47,3 +47,7 @@ python -m pip install jupyter ipython
 `equilibria` for a dynamical system and `critical_points` for an energy retain symbolic solution sets, using the real domain by default. Finding an equilibrium does not establish that it is an attractor.
 
 `linearize` evaluates the field Jacobian at a point. `classify_equilibrium` uses its eigenvalues, while `classify_critical_point` uses the energy Hessian for descent dynamics. Degenerate or undecidable cases retain an inconclusive classification.
+
+### Piecewise equilibria
+
+`piecewise_equilibria` analyzes mutually exclusive branch combinations, rejects infeasible regions, and retains unresolved state or parameter conditions alongside candidate points. Region results include their conditions, selected fields, solution sets, and solve status.
