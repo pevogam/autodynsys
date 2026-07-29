@@ -90,6 +90,19 @@ class StabilityResult:
     reason: str
 
 
+@dataclass(frozen=True)
+class LyapunovResult:
+    """Quantities and proof states for a Lyapunov-function candidate."""
+    value_at_equilibrium: sp.Expr
+    relative_energy: sp.Expr
+    gradient_at_equilibrium: sp.ImmutableMatrix
+    orbital_derivative: sp.Expr
+    positive_definite: ProofStatus
+    nonincreasing: ProofStatus
+    positivity_condition: sp.Basic
+    decay_condition: sp.Basic
+
+
 def _state_tuple(state: Sequence[sp.Symbol]) -> tuple[sp.Symbol, ...]:
     variables = tuple(state)
     if not variables:
@@ -374,6 +387,62 @@ def classify_critical_point(
     )
 
 
+def lyapunov_derivative(
+    candidate: sp.Expr,
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    simplify: bool = True,
+) -> sp.Expr:
+    """Return the orbital derivative ``grad(candidate) . field``."""
+    variables = _state_tuple(state)
+    vector = _column(field, len(variables))
+    derivative = sum(
+        sp.diff(candidate, variable) * component
+        for variable, component in zip(variables, vector)
+    )
+    return sp.simplify(derivative) if simplify else derivative
+
+
+def _ask(predicate: sp.Basic, assumptions: sp.Basic) -> ProofStatus:
+    try:
+        answer = sp.ask(predicate, assumptions)
+    except (TypeError, ValueError):
+        return None
+    return answer if answer in (True, False) else None
+
+
+def assess_lyapunov_candidate(
+    candidate: sp.Expr,
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    equilibrium: Sequence[sp.Expr] | Mapping[sp.Symbol, sp.Expr],
+    *,
+    assumptions: sp.Basic = sp.true,
+) -> LyapunovResult:
+    """Return symbolic Lyapunov quantities without overstating proof status."""
+    variables = _state_tuple(state)
+    substitutions = _point_substitutions(variables, equilibrium)
+    value = sp.simplify(candidate.subs(substitutions))
+    relative = sp.simplify(candidate - value)
+    gradient_at = gradient_dynamics(
+        candidate, variables, descent=False
+    ).subs(substitutions)
+    orbital = lyapunov_derivative(candidate, field, variables)
+    positive = _ask(sp.Q.positive(relative), assumptions)
+    nonincreasing = _ask(sp.Q.nonpositive(orbital), assumptions)
+    return LyapunovResult(
+        value,
+        relative,
+        sp.ImmutableMatrix(gradient_at),
+        orbital,
+        positive,
+        nonincreasing,
+        sp.Gt(relative, 0),
+        sp.Le(orbital, 0),
+    )
+
+
 def _exclusive_pieces(expr: sp.Expr) -> tuple[tuple[sp.Expr, sp.Basic], ...]:
     folded = sp.piecewise_fold(expr)
     if not isinstance(folded, sp.Piecewise):
@@ -526,3 +595,20 @@ def extract_sum_term(
     if feasibility is sp.false or feasibility == False:  # noqa: E712
         raise AutodynsysError("The extracted index is outside the sum bounds.")
     return sp.Piecewise((split, condition), (summation, True))
+
+
+def quadratic_energy(
+    matrix: Sequence[Sequence[sp.Expr]] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    symmetrize: bool = True,
+) -> sp.Expr:
+    """Return ``x.T * Q * x``, optionally exposing the symmetric part of Q."""
+    variables = _state_tuple(state)
+    q_matrix = sp.ImmutableMatrix(matrix)
+    if q_matrix.shape != (len(variables), len(variables)):
+        raise AutodynsysError("Quadratic-form matrix has the wrong shape.")
+    if symmetrize:
+        q_matrix = (q_matrix + q_matrix.T) / 2
+    x_vector = sp.ImmutableMatrix(variables)
+    return sp.expand((x_vector.T * q_matrix * x_vector)[0])

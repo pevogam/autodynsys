@@ -55,3 +55,9 @@ python -m pip install jupyter ipython
 ### Indexed sums
 
 `extract_sum_term` splits a single bounded symbolic sum around one index while retaining the remaining sums. Uncertain range membership produces a conditional `Piecewise` expression; known out-of-bounds indices are rejected. Use `require_in_bounds=False` only when explicitly assuming range membership.
+
+### Quadratic energies and Lyapunov analysis
+
+`quadratic_energy` constructs a quadratic form, using the symmetric part of its coefficient matrix by default. `lyapunov_derivative` computes the orbital derivative of a candidate along a vector field.
+
+`assess_lyapunov_candidate` returns relative energy, the gradient at the equilibrium, the orbital derivative, symbolic conditions, and proof flags. Undecidable flags remain `None`.
