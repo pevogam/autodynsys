@@ -18,7 +18,7 @@ assert potential.verified is True
 assert sp.simplify(potential.potential - energy) == 0
 ```
 
-The notebooks contain the original exploratory examples.
+Open [autodynsys_tools.ipynb](autodynsys_tools.ipynb) with `jupyter notebook` for an executable API guide covering all the functions below. Run its cells from top to bottom, including the example assertions.
 
 ## Install
 
