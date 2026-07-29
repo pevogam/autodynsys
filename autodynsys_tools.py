@@ -482,3 +482,47 @@ def piecewise_equilibria(
         )
 
     return tuple(results)
+
+
+def extract_sum_term(
+    summation: sp.Sum,
+    index_value: sp.Expr,
+    *,
+    require_in_bounds: bool = True,
+) -> sp.Expr:
+    """
+    Extract one term from a one-dimensional symbolic summation.
+
+    When membership of ``index_value`` in the summation range is undecidable,
+    the default result is a Piecewise expression retaining the original sum
+    outside the valid range. Set ``require_in_bounds=False`` to assert range
+    membership and return only the split expression.
+    """
+    if not isinstance(summation, sp.Sum):
+        raise TypeError("summation must be a SymPy Sum.")
+    if len(summation.limits) != 1 or len(summation.limits[0]) != 3:
+        raise NotImplementedError(
+            "Only a single summation with finite lower and upper bounds is "
+            "supported."
+        )
+
+    index, lower, upper = summation.limits[0]
+    value = sp.sympify(index_value)
+    if value.is_integer is False:
+        raise AutodynsysError("The extracted summation index must be integral.")
+
+    split = (
+        sp.Sum(summation.function, (index, lower, value - 1))
+        + summation.function.subs(index, value)
+        + sp.Sum(summation.function, (index, value + 1, upper))
+    )
+    if not require_in_bounds:
+        return split
+
+    condition = sp.And(sp.Le(lower, value), sp.Le(value, upper))
+    feasibility = sp.simplify(condition)
+    if feasibility is sp.true or feasibility == True:  # noqa: E712
+        return split
+    if feasibility is sp.false or feasibility == False:  # noqa: E712
+        raise AutodynsysError("The extracted index is outside the sum bounds.")
+    return sp.Piecewise((split, condition), (summation, True))

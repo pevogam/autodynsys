@@ -51,3 +51,7 @@ python -m pip install jupyter ipython
 ### Piecewise equilibria
 
 `piecewise_equilibria` analyzes mutually exclusive branch combinations, rejects infeasible regions, and retains unresolved state or parameter conditions alongside candidate points. Region results include their conditions, selected fields, solution sets, and solve status.
+
+### Indexed sums
+
+`extract_sum_term` splits a single bounded symbolic sum around one index while retaining the remaining sums. Uncertain range membership produces a conditional `Piecewise` expression; known out-of-bounds indices are rejected. Use `require_in_bounds=False` only when explicitly assuming range membership.
