@@ -42,6 +42,33 @@ python -m pip install jupyter ipython
 
 `verify_conservative` checks mixed-partial symmetry. `potential_from_gradient` reconstructs a scalar potential and returns its gradient and verification residuals; pass the negative of a descent field to recover its energy. Provably non-conservative fields raise `NonConservativeFieldError`. Proof flags use `None` when SymPy cannot decide.
 
+### One energy per player
+
+`multi_energy_dynamics` differentiates each energy only in its player's coordinates. For example, two players can generate a rotation even though their energies sum to zero.
+
+```python
+import sympy as sp
+from autodynsys_tools import energies_from_dynamics, multi_energy_dynamics, shared_energy
+
+x, y = state = sp.symbols("x y", real=True)
+flow = multi_energy_dynamics([x*y, -x*y], state)
+assert flow == sp.Matrix([-y, x])
+result = energies_from_dynamics(flow, state)
+assert result.verified is True
+assert result.energies == sp.Matrix([x*y, -x*y])
+
+shared = shared_energy([x*y + y**2, x*y + x**2], state)
+assert shared.verified is True
+assert shared.potential == x*y
+assert shared.offsets == sp.Matrix([y**2, x**2])
+```
+
+`energies_from_dynamics` takes the flow $F$ directly. For one coordinate per player it integrates $-F_i$ from zero to $x_i$, holding the others fixed. This works for any continuous field on $\mathbb{R}^n$. Pass `simplify=False` to keep the integrals unevaluated. Individual energies can increase along the joint flow. Check each rate with `lyapunov_derivative`.
+
+All three functions default to one player per coordinate. For state `(x, y, z)`, pass `blocks=((x, z), (y,))` to give the first player two coordinates. Reconstruction then requires mixed-partial symmetry within each block. The flow always follows state order.
+
+`shared_energy` checks whether a single energy generates the same flow for a smooth game on $\mathbb{R}^n$. When verified, each offset is independent of its player's coordinates. Agreement on signs alone is insufficient. A proven mismatch raises `NonConservativeFieldError`, as for the rotation above. An undecidable result has `verified=None`.
+
 ### Equilibria and local stability
 
 `equilibria` for a dynamical system and `critical_points` for an energy retain symbolic solution sets, using the real domain by default. Finding an equilibrium does not establish that it is an attractor.

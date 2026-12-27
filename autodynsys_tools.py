@@ -15,6 +15,7 @@ import sympy as sp
 
 
 ProofStatus = bool | None
+EnergyBlocks = Sequence[Sequence[sp.Symbol]]
 
 
 class AutodynsysError(ValueError):
@@ -47,6 +48,21 @@ class PotentialResult:
     gradient: sp.ImmutableMatrix
     residual: sp.ImmutableMatrix
     verified: ProofStatus
+
+
+@dataclass(frozen=True)
+class MultiEnergyResult:
+    """Player energies, reconstructed field and residual (input minus field)."""
+    energies: sp.ImmutableMatrix
+    field: sp.ImmutableMatrix
+    residual: sp.ImmutableMatrix
+    verified: ProofStatus
+
+
+@dataclass(frozen=True)
+class SharedEnergyResult(PotentialResult):
+    """A shared potential candidate with offsets E_i - potential."""
+    offsets: sp.ImmutableMatrix
 
 
 @dataclass(frozen=True)
@@ -112,6 +128,19 @@ def _state_tuple(state: Sequence[sp.Symbol]) -> tuple[sp.Symbol, ...]:
     if not all(isinstance(variable, sp.Symbol) for variable in variables):
         raise TypeError("Finite-dimensional state variables must be Symbols.")
     return variables
+
+
+def _energy_blocks(
+    variables: tuple[sp.Symbol, ...],
+    blocks: EnergyBlocks | None,
+) -> tuple[tuple[sp.Symbol, ...], ...]:
+    if blocks is None:
+        return tuple((variable,) for variable in variables)
+    groups = tuple(_state_tuple(block) for block in blocks)
+    owned = tuple(variable for group in groups for variable in group)
+    if len(owned) != len(variables) or set(owned) != set(variables):
+        raise AutodynsysError("Each state variable must belong to one block.")
+    return groups
 
 
 def _column(
@@ -184,6 +213,35 @@ def gradient_dynamics(
     return -gradient if descent else gradient
 
 
+def multi_energy_dynamics(
+    energies: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    blocks: EnergyBlocks | None = None,
+    descent: bool = True,
+    simplify: bool = True,
+) -> sp.ImmutableMatrix:
+    """
+    Differentiate each player's energy only in the variables they control.
+
+    By default energy i controls state variable i. Otherwise, supply one
+    nonempty block of state symbols per energy, partitioning the state.
+    Each energy may depend on all variables. The flow follows state order.
+    """
+    variables = _state_tuple(state)
+    groups = _energy_blocks(variables, blocks)
+    values = _column(energies)
+    if len(values) != len(groups):
+        raise AutodynsysError("Expected one energy per player.")
+    components = {}
+    for energy, group in zip(values, groups):
+        flow = gradient_dynamics(
+            energy, group, descent=descent, simplify=simplify
+        )
+        components.update(zip(group, flow))
+    return sp.ImmutableMatrix([components[x] for x in variables])
+
+
 def verify_conservative(
     field: Sequence[sp.Expr] | sp.MatrixBase,
     state: Sequence[sp.Symbol],
@@ -250,6 +308,95 @@ def potential_from_gradient(
     if verify and verified is False:
         raise NonConservativeFieldError(conservative.residual)
     return PotentialResult(potential, gradient, residual, verified)
+
+
+def _coordinate_energy(
+    component: sp.Expr, variable: sp.Symbol, simplify: bool
+) -> sp.Expr:
+    """Keep the definite integral if a closed form cannot be verified."""
+    s = sp.Dummy("s", real=True)
+    integral = sp.Integral(component.subs(variable, s), (s, 0, variable))
+    if not simplify:
+        return integral
+    try:
+        candidate = integral.doit()
+    except (NotImplementedError, ValueError):
+        return integral
+    if _zero_status(sp.diff(candidate, variable) - component) is True:
+        return candidate
+    return integral
+
+
+def energies_from_dynamics(
+    field: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    blocks: EnergyBlocks | None = None,
+    descent: bool = True,
+    simplify: bool = True,
+) -> MultiEnergyResult:
+    """
+    Recover one energy per player, holding all other players fixed.
+
+    For a continuous field on R^n, integrating each signed component from
+    zero to its coordinate always works for scalar players. Use descent=False
+    for ascent, or simplify=False to leave these integrals unevaluated.
+    For larger blocks, only the player's own subfield must be conservative.
+    Energies are unique up to functions of the other players' variables.
+    """
+    variables = _state_tuple(state)
+    groups = _energy_blocks(variables, blocks)
+    vector = _column(field, len(variables))
+    gradient = dict(zip(variables, -vector if descent else vector))
+    energies = []
+    for group in groups:
+        if len(group) == 1:
+            x = group[0]
+            energy = _coordinate_energy(gradient[x], x, simplify)
+        else:
+            result = potential_from_gradient(
+                [gradient[x] for x in group], group, simplify=simplify
+            )
+            energy = result.potential
+        energies.append(energy)
+
+    values = sp.ImmutableMatrix(energies)
+    reconstructed = multi_energy_dynamics(
+        values, variables, blocks=groups, descent=descent, simplify=simplify
+    )
+    residual = (vector - reconstructed).applyfunc(sp.simplify)
+    verified = _all_status([_zero_status(entry) for entry in residual])
+    return MultiEnergyResult(values, reconstructed, residual, verified)
+
+
+def shared_energy(
+    energies: Sequence[sp.Expr] | sp.MatrixBase,
+    state: Sequence[sp.Symbol],
+    *,
+    blocks: EnergyBlocks | None = None,
+    simplify: bool = True,
+) -> SharedEnergyResult:
+    """
+    Recover E such that each E_i - E is constant in player i's variables.
+
+    The residual contains the own-variable derivatives of these offsets in
+    state order. As in potential_from_gradient, a proven mismatch raises
+    NonConservativeFieldError and undecidable cases have verified=None.
+    """
+    gradient = multi_energy_dynamics(
+        energies, state, blocks=blocks, descent=False, simplify=simplify
+    )
+    result = potential_from_gradient(gradient, state, simplify=simplify)
+    offsets = _column(energies).applyfunc(lambda e: e - result.potential)
+    if simplify:
+        offsets = offsets.applyfunc(sp.simplify)
+    return SharedEnergyResult(
+        result.potential,
+        result.gradient,
+        result.residual,
+        result.verified,
+        offsets,
+    )
 
 
 def _contains_conditionset(value: sp.Basic) -> bool:
